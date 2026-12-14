@@ -22,5 +22,6 @@ target/
 
 # Exports / OS
 exports/
+!exemples_export/
 .DS_Store
 Thumbs.db
