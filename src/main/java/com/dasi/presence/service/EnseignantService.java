@@ -14,8 +14,10 @@ import com.dasi.presence.model.Utilisateur;
 import java.util.List;
 
 /**
- * Service réservé aux enseignants connectés, garantissant le cloisonnement strict
- * sur leurs classes et matières attribuées.
+ * Service réservé aux enseignants connectés.
+ * <p>
+ * Garantit le cloisonnement strict : un enseignant ne voit que les classes,
+ * matières et étudiants qui correspondent à ses propres affectations.
  */
 public class EnseignantService {
 
@@ -34,31 +36,44 @@ public class EnseignantService {
         this.etudiantDAO = etudiantDAO;
     }
 
+    /**
+     * Retourne uniquement les classes attribuées à l'enseignant connecté.
+     */
     public List<Classe> listerMesClasses() {
         Utilisateur enseignant = authService.requireEnseignant();
         return affectationDAO.findClassesByEnseignantId(enseignant.getId());
     }
 
+    /**
+     * Retourne les matières que l'enseignant connecté enseigne dans la classe demandée.
+     */
     public List<Matiere> listerMesMatieresPourClasse(long classeId) {
         Utilisateur enseignant = authService.requireEnseignant();
-        requireClasseExistsAndAssigned(enseignant.getId(), classeId);
+        verifierClasseAttribuee(enseignant.getId(), classeId);
         return affectationDAO.findMatieresByEnseignantAndClasse(enseignant.getId(), classeId);
     }
 
+    /**
+     * Retourne toutes les affectations (classe + matière) de l'enseignant connecté.
+     */
     public List<Affectation> listerMesAffectations() {
         Utilisateur enseignant = authService.requireEnseignant();
         return affectationDAO.findByEnseignantId(enseignant.getId());
     }
 
+    /**
+     * Retourne les étudiants d'une classe, uniquement si l'enseignant y intervient.
+     */
     public List<Etudiant> listerEtudiantsDeMaClasse(long classeId) {
         Utilisateur enseignant = authService.requireEnseignant();
-        requireClasseExistsAndAssigned(enseignant.getId(), classeId);
+        verifierClasseAttribuee(enseignant.getId(), classeId);
         return etudiantDAO.findByClasseId(classeId);
     }
 
-    private void requireClasseExistsAndAssigned(long enseignantId, long classeId) {
-        classeDAO.findById(classeId)
-                .orElseThrow(() -> new NotFoundException("Classe introuvable : " + classeId));
+    private void verifierClasseAttribuee(long enseignantId, long classeId) {
+        if (classeDAO.findById(classeId).isEmpty()) {
+            throw new NotFoundException("Classe introuvable : " + classeId);
+        }
         if (!affectationDAO.existsByEnseignantAndClasse(enseignantId, classeId)) {
             throw new AuthorizationException(
                     "Accès refusé : la classe " + classeId + " ne vous est pas attribuée.");

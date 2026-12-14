@@ -97,10 +97,18 @@ public class Utilisateur {
     }
 
     /**
-     * Retourne le nom complet au format "Nom Prenom" conforme aux snapshots de seed.sql.
+     * Retourne le nom complet au format "Nom Prenom" (utilisé notamment pour les snapshots).
      */
     public String getNomComplet() {
-        return ((nom != null ? nom : "") + " " + (prenom != null ? prenom : "")).trim();
+        String nomPropre = "";
+        if (nom != null) {
+            nomPropre = nom;
+        }
+        String prenomPropre = "";
+        if (prenom != null) {
+            prenomPropre = prenom;
+        }
+        return (nomPropre + " " + prenomPropre).trim();
     }
 
     @Override

@@ -7,7 +7,8 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 
 /**
- * Utilitaires de conversion de dates/heures entre Java Time et les colonnes TEXT SQLite.
+ * Outils simples pour convertir les dates et heures entre Java ({@link LocalDate}, {@link LocalTime},
+ * {@link LocalDateTime}) et le format texte stocké dans SQLite.
  */
 public final class SqlDateUtils {
 
@@ -18,43 +19,73 @@ public final class SqlDateUtils {
     private SqlDateUtils() {
     }
 
+    /**
+     * Convertit une date Java en texte {@code yyyy-MM-dd}.
+     */
     public static String formatDate(LocalDate date) {
-        return date != null ? date.format(DATE_FORMATTER) : null;
+        if (date == null) {
+            return null;
+        }
+        return date.format(DATE_FORMATTER);
     }
 
+    /**
+     * Convertit un texte {@code yyyy-MM-dd} en {@link LocalDate}.
+     */
     public static LocalDate parseDate(String value) {
-        return value != null && !value.isBlank() ? LocalDate.parse(value.trim(), DATE_FORMATTER) : null;
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return LocalDate.parse(value.trim(), DATE_FORMATTER);
     }
 
+    /**
+     * Convertit une heure Java en texte {@code HH:mm}.
+     */
     public static String formatTime(LocalTime time) {
-        return time != null ? time.format(TIME_FORMATTER) : null;
+        if (time == null) {
+            return null;
+        }
+        return time.format(TIME_FORMATTER);
     }
 
+    /**
+     * Convertit un texte {@code HH:mm} (ou format ISO) en {@link LocalTime}.
+     */
     public static LocalTime parseTime(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
-        String trimmed = value.trim();
+        String texte = value.trim();
         try {
-            return LocalTime.parse(trimmed, TIME_FORMATTER);
+            return LocalTime.parse(texte, TIME_FORMATTER);
         } catch (DateTimeParseException ignored) {
-            return LocalTime.parse(trimmed, DateTimeFormatter.ISO_LOCAL_TIME);
+            return LocalTime.parse(texte, DateTimeFormatter.ISO_LOCAL_TIME);
         }
     }
 
+    /**
+     * Convertit une date-heure Java en texte {@code yyyy-MM-dd HH:mm:ss}.
+     */
     public static String formatDateTime(LocalDateTime dateTime) {
-        return dateTime != null ? dateTime.format(DATETIME_FORMATTER) : null;
+        if (dateTime == null) {
+            return null;
+        }
+        return dateTime.format(DATETIME_FORMATTER);
     }
 
+    /**
+     * Convertit un texte {@code yyyy-MM-dd HH:mm:ss} (ou format ISO) en {@link LocalDateTime}.
+     */
     public static LocalDateTime parseDateTime(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
-        String trimmed = value.trim();
+        String texte = value.trim();
         try {
-            return LocalDateTime.parse(trimmed, DATETIME_FORMATTER);
+            return LocalDateTime.parse(texte, DATETIME_FORMATTER);
         } catch (DateTimeParseException ignored) {
-            return LocalDateTime.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            return LocalDateTime.parse(texte, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
         }
     }
 }

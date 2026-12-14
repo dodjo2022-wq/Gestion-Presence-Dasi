@@ -35,8 +35,10 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Service d'exportation des fiches d'appel aux formats PDF (OpenPDF) et Excel (.xlsx via Apache POI).
- * Utilise exclusivement les données snapshot de la fiche afin de garantir la fidélité historique.
+ * Service d'exportation des fiches d'appel en PDF (OpenPDF) et en Excel (.xlsx via Apache POI).
+ * <p>
+ * Utilise les champs {@code snapshot} de la fiche pour que les documents exportés restent
+ * exacts même si les étudiants, classes ou matières sont modifiés plus tard.
  */
 public class ExportService {
 
@@ -47,10 +49,11 @@ public class ExportService {
     }
 
     /**
-     * Exporte une fiche d'appel au format PDF vers le chemin cible.
+     * Exporte une fiche d'appel au format PDF vers le fichier cible.
      */
     public Path exporterEnPdf(long ficheId, Path destination) {
         Objects.requireNonNull(destination, "Le chemin de destination PDF est obligatoire.");
+        // consulterFiche vérifie aussi les droits d'accès de l'utilisateur connecté
         FicheAppel fiche = appelService.consulterFiche(ficheId);
         prepareParentDirectory(destination);
 
@@ -65,41 +68,46 @@ public class ExportService {
             Font valueFont = FontFactory.getFont(FontFactory.HELVETICA, 10, Color.BLACK);
             Font tableHeaderFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10, Color.WHITE);
 
+            // 1. Titre principal
             Paragraph title = new Paragraph("FICHE D'APPEL - GESTION DE PRÉSENCE DASI", titleFont);
             title.setAlignment(Element.ALIGN_CENTER);
             title.setSpacingAfter(14f);
             document.add(title);
 
-            // Bloc d'en-tête (snapshots)
+            // 2. Tableau d'informations générales (snapshots)
+            Color fondLabel = new Color(240, 244, 250);
+            String dateValidation = "-";
+            if (fiche.getValideeLe() != null) {
+                dateValidation = SqlDateUtils.formatDateTime(fiche.getValideeLe());
+            }
+
             PdfPTable metaTable = new PdfPTable(new float[]{1.4f, 2.6f, 1.4f, 2.6f});
             metaTable.setWidthPercentage(100);
             metaTable.setSpacingAfter(12f);
 
-            addMetaCell(metaTable, "Classe :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, safe(fiche.getClasseNomSnapshot()), valueFont, Color.WHITE);
-            addMetaCell(metaTable, "Date :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, SqlDateUtils.formatDate(fiche.getDateAppel()), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Classe :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, safe(fiche.getClasseNomSnapshot()), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Date :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, SqlDateUtils.formatDate(fiche.getDateAppel()), valueFont, Color.WHITE);
 
-            addMetaCell(metaTable, "Matière :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, safe(fiche.getMatiereNomSnapshot()), valueFont, Color.WHITE);
-            addMetaCell(metaTable, "Heure :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, SqlDateUtils.formatTime(fiche.getHeureAppel()), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Matière :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, safe(fiche.getMatiereNomSnapshot()), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Heure :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, SqlDateUtils.formatTime(fiche.getHeureAppel()), valueFont, Color.WHITE);
 
-            addMetaCell(metaTable, "Enseignant :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, safe(fiche.getEnseignantNomSnapshot()), valueFont, Color.WHITE);
-            addMetaCell(metaTable, "Séance n° :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, String.valueOf(fiche.getNumeroSeance()), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Enseignant :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, safe(fiche.getEnseignantNomSnapshot()), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Séance n° :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, String.valueOf(fiche.getNumeroSeance()), valueFont, Color.WHITE);
 
-            addMetaCell(metaTable, "Statut fiche :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable, fiche.getStatut().name(), valueFont, Color.WHITE);
-            addMetaCell(metaTable, "Validée le :", labelFont, new Color(240, 244, 250));
-            addMetaCell(metaTable,
-                    fiche.getValideeLe() != null ? SqlDateUtils.formatDateTime(fiche.getValideeLe()) : "-",
-                    valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Statut fiche :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, fiche.getStatut().name(), valueFont, Color.WHITE);
+            ajouterCellulePdf(metaTable, "Validée le :", labelFont, fondLabel);
+            ajouterCellulePdf(metaTable, dateValidation, valueFont, Color.WHITE);
 
             document.add(metaTable);
 
-            // Synthèse des compteurs
+            // 3. Résumé chiffré des présences
             Map<StatutPresence, Long> stats = computeStats(fiche);
             Paragraph summary = new Paragraph(
                     String.format("Total : %d   |   Présents : %d   |   Absents : %d   |   Retards : %d   |   Excusés : %d",
@@ -113,7 +121,7 @@ public class ExportService {
             summary.setSpacingAfter(10f);
             document.add(summary);
 
-            // Tableau des étudiants (snapshots)
+            // 4. Tableau détaillé des étudiants
             PdfPTable table = new PdfPTable(new float[]{1.8f, 2.0f, 2.0f, 1.3f, 3.0f});
             table.setWidthPercentage(100);
             table.setHeaderRows(1);
@@ -128,15 +136,15 @@ public class ExportService {
                 table.addCell(cell);
             }
 
-            boolean alternate = false;
+            boolean ligneAlternee = false;
             for (LignePresence ligne : fiche.getLignes()) {
-                Color rowBg = alternate ? new Color(248, 250, 253) : Color.WHITE;
-                addBodyCell(table, safe(ligne.getEtudiantMatriculeSnapshot()), valueFont, rowBg);
-                addBodyCell(table, safe(ligne.getEtudiantNomSnapshot()), valueFont, rowBg);
-                addBodyCell(table, safe(ligne.getEtudiantPrenomSnapshot()), valueFont, rowBg);
-                addBodyCell(table, ligne.getStatut().name(), valueFont, rowBg);
-                addBodyCell(table, safe(ligne.getCommentaire()), valueFont, rowBg);
-                alternate = !alternate;
+                Color rowBg = ligneAlternee ? new Color(248, 250, 253) : Color.WHITE;
+                ajouterCellulePdf(table, safe(ligne.getEtudiantMatriculeSnapshot()), valueFont, rowBg);
+                ajouterCellulePdf(table, safe(ligne.getEtudiantNomSnapshot()), valueFont, rowBg);
+                ajouterCellulePdf(table, safe(ligne.getEtudiantPrenomSnapshot()), valueFont, rowBg);
+                ajouterCellulePdf(table, ligne.getStatut().name(), valueFont, rowBg);
+                ajouterCellulePdf(table, safe(ligne.getCommentaire()), valueFont, rowBg);
+                ligneAlternee = !ligneAlternee;
             }
 
             document.add(table);
@@ -152,10 +160,11 @@ public class ExportService {
     }
 
     /**
-     * Exporte une fiche d'appel au format Excel (.xlsx) vers le chemin cible.
+     * Exporte une fiche d'appel au format Excel (.xlsx) vers le fichier cible.
      */
     public Path exporterEnExcel(long ficheId, Path destination) {
         Objects.requireNonNull(destination, "Le chemin de destination Excel est obligatoire.");
+        // consulterFiche vérifie aussi les droits d'accès de l'utilisateur connecté
         FicheAppel fiche = appelService.consulterFiche(ficheId);
         prepareParentDirectory(destination);
 
@@ -164,6 +173,7 @@ public class ExportService {
 
             Sheet sheet = workbook.createSheet("Fiche Appel S" + fiche.getNumeroSeance());
 
+            // 1. Styles Excel
             CellStyle titleStyle = workbook.createCellStyle();
             org.apache.poi.ss.usermodel.Font titleFont = workbook.createFont();
             titleFont.setBold(true);
@@ -189,12 +199,19 @@ public class ExportService {
 
             int rowIdx = 0;
 
+            // 2. Titre principal (ligne 0)
             Row titleRow = sheet.createRow(rowIdx++);
             Cell titleCell = titleRow.createCell(0);
             titleCell.setCellValue("FICHE D'APPEL - GESTION DE PRÉSENCE DASI");
             titleCell.setCellStyle(titleStyle);
 
-            rowIdx++; // Ligne vide
+            rowIdx++; // Ligne vide (ligne 1)
+
+            // 3. Informations d'en-tête (lignes 2 à 5)
+            String dateValidation = "-";
+            if (fiche.getValideeLe() != null) {
+                dateValidation = SqlDateUtils.formatDateTime(fiche.getValideeLe());
+            }
 
             rowIdx = writeMetaRow(sheet, rowIdx, metaLabelStyle,
                     "Classe", safe(fiche.getClasseNomSnapshot()),
@@ -207,10 +224,11 @@ public class ExportService {
                     "Séance n°", String.valueOf(fiche.getNumeroSeance()));
             rowIdx = writeMetaRow(sheet, rowIdx, metaLabelStyle,
                     "Statut", fiche.getStatut().name(),
-                    "Validée le", fiche.getValideeLe() != null ? SqlDateUtils.formatDateTime(fiche.getValideeLe()) : "-");
+                    "Validée le", dateValidation);
 
-            rowIdx++; // Ligne vide
+            rowIdx++; // Ligne vide (ligne 6)
 
+            // 4. En-têtes du tableau des étudiants (ligne 7)
             Row tableHeader = sheet.createRow(rowIdx++);
             String[] columns = {"Matricule", "Nom", "Prénom", "Statut", "Commentaire"};
             for (int i = 0; i < columns.length; i++) {
@@ -219,6 +237,7 @@ public class ExportService {
                 cell.setCellStyle(headerStyle);
             }
 
+            // 5. Lignes des étudiants (à partir de la ligne 8)
             for (LignePresence ligne : fiche.getLignes()) {
                 Row row = sheet.createRow(rowIdx++);
                 createStyledCell(row, 0, safe(ligne.getEtudiantMatriculeSnapshot()), cellStyle);
@@ -228,6 +247,7 @@ public class ExportService {
                 createStyledCell(row, 4, safe(ligne.getCommentaire()), cellStyle);
             }
 
+            // 6. Ajustement de la largeur des colonnes
             int[] defaultWidths = {18 * 256, 20 * 256, 20 * 256, 14 * 256, 36 * 256};
             for (int i = 0; i < columns.length; i++) {
                 try {
@@ -257,14 +277,7 @@ public class ExportService {
         }
     }
 
-    private void addMetaCell(PdfPTable table, String text, Font font, Color bgColor) {
-        PdfPCell cell = new PdfPCell(new Phrase(text, font));
-        cell.setBackgroundColor(bgColor);
-        cell.setPadding(5f);
-        table.addCell(cell);
-    }
-
-    private void addBodyCell(PdfPTable table, String text, Font font, Color bgColor) {
+    private void ajouterCellulePdf(PdfPTable table, String text, Font font, Color bgColor) {
         PdfPCell cell = new PdfPCell(new Phrase(text, font));
         cell.setBackgroundColor(bgColor);
         cell.setPadding(5f);
@@ -272,7 +285,7 @@ public class ExportService {
     }
 
     private int writeMetaRow(Sheet sheet, int rowIdx, CellStyle labelStyle,
-                           String label1, String val1, String label2, String val2) {
+                             String label1, String val1, String label2, String val2) {
         Row row = sheet.createRow(rowIdx);
         Cell c0 = row.createCell(0);
         c0.setCellValue(label1 + " :");
@@ -299,18 +312,26 @@ public class ExportService {
         style.setBorderRight(BorderStyle.THIN);
     }
 
+    /**
+     * Compte le nombre d'étudiants par statut (PRESENT, ABSENT, RETARD, EXCUSE).
+     */
     private Map<StatutPresence, Long> computeStats(FicheAppel fiche) {
         Map<StatutPresence, Long> stats = new EnumMap<>(StatutPresence.class);
         for (StatutPresence s : StatutPresence.values()) {
             stats.put(s, 0L);
         }
         for (LignePresence ligne : fiche.getLignes()) {
-            stats.merge(ligne.getStatut(), 1L, Long::sum);
+            StatutPresence statut = ligne.getStatut();
+            long total = stats.get(statut);
+            stats.put(statut, total + 1L);
         }
         return stats;
     }
 
     private String safe(String value) {
-        return value != null ? value : "";
+        if (value == null) {
+            return "";
+        }
+        return value;
     }
 }

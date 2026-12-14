@@ -6,7 +6,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,11 +19,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 /**
- * Gestionnaire centralisé des connexions SQLite, des transactions et de l'initialisation
- * idempotente du schéma ({@code schema.sql}) et des données de démonstration ({@code seed.sql}).
+ * Gestionnaire simple de la base de données SQLite (connexion unique, transactions
+ * et initialisation automatique du schéma et des données de démonstration).
  */
 public class DatabaseManager implements AutoCloseable {
 
@@ -35,9 +33,8 @@ public class DatabaseManager implements AutoCloseable {
     private static final String SEED_RESOURCE = "/db/seed.sql";
 
     private final String jdbcUrl;
-    private final boolean inMemory;
-    private Connection inMemoryConnection;
-    private final ThreadLocal<Connection> transactionConnection = new ThreadLocal<>();
+    private Connection connexion;
+    private boolean enTransaction = false;
 
     /**
      * Crée un gestionnaire pointant vers la base par défaut ({@code data/gestion_presence.db}).
@@ -47,23 +44,23 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     /**
-     * Crée un gestionnaire pointant vers le chemin donné ou {@code ":memory:"}.
+     * Crée un gestionnaire pointant vers le fichier indiqué ou vers {@code ":memory:"}.
      */
     public DatabaseManager(String dbPath) {
         Objects.requireNonNull(dbPath, "Le chemin de la base de données ne peut pas être null.");
-        String trimmed = dbPath.trim();
-        if (IN_MEMORY.equalsIgnoreCase(trimmed)) {
-            this.inMemory = true;
+        String cheminPropre = dbPath.trim();
+
+        if (IN_MEMORY.equalsIgnoreCase(cheminPropre)) {
             this.jdbcUrl = "jdbc:sqlite::memory:";
         } else {
-            this.inMemory = false;
-            Path path = Paths.get(trimmed);
-            Path parent = path.getParent();
-            if (parent != null) {
+            Path path = Paths.get(cheminPropre);
+            Path dossierParent = path.getParent();
+            if (dossierParent != null) {
                 try {
-                    Files.createDirectories(parent);
+                    Files.createDirectories(dossierParent);
                 } catch (IOException e) {
-                    throw new IllegalStateException("Impossible de créer le dossier de la base de données : " + parent, e);
+                    throw new IllegalStateException(
+                            "Impossible de créer le dossier de la base de données : " + dossierParent, e);
                 }
             }
             this.jdbcUrl = "jdbc:sqlite:" + path.toAbsolutePath();
@@ -78,14 +75,14 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     /**
-     * Initialise le schéma (idempotent) et charge {@code seed.sql} si la base est vide.
+     * Crée les tables si elles n'existent pas, puis charge les données de test si la base est vide.
      */
     public void initialize() {
         initialize(true);
     }
 
     /**
-     * Initialise le schéma (idempotent) et charge optionnellement {@code seed.sql} si la base est vide.
+     * Crée les tables et charge éventuellement les données de démonstration ({@code seed.sql}).
      */
     public void initialize(boolean loadSeedIfEmpty) {
         executeSqlScriptResource(SCHEMA_RESOURCE, false);
@@ -95,14 +92,14 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     /**
-     * Charge explicitement {@code seed.sql} (idempotent via {@code INSERT OR IGNORE}).
+     * Charge le script {@code seed.sql} dans une transaction (sans dupliquer les lignes existantes).
      */
     public void loadSeedData() {
         executeSqlScriptResource(SEED_RESOURCE, true);
     }
 
     /**
-     * Indique si la base est vide (aucun utilisateur enregistré).
+     * Vérifie si la table {@code utilisateurs} est vide.
      */
     public boolean isDatabaseEmpty() {
         try (Connection conn = getConnection();
@@ -115,34 +112,24 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     /**
-     * Retourne une connexion SQLite avec {@code PRAGMA foreign_keys = ON;} activé.
-     * En mode {@code :memory:} ou au sein d'une transaction active, la méthode {@code close()}
-     * de la connexion retournée est sans effet afin de préserver la session.
+     * Retourne la connexion SQLite unique (avec {@code PRAGMA foreign_keys = ON;}).
+     * <p>
+     * La connexion retournée est protégée contre la fermeture prématurée pour rester
+     * réutilisable pendant toute la durée de vie de l'application ou d'une transaction.
      */
-    public Connection getConnection() throws SQLException {
-        Connection txConn = transactionConnection.get();
-        if (txConn != null) {
-            return nonClosingProxy(txConn);
-        }
-        if (inMemory) {
-            synchronized (this) {
-                if (inMemoryConnection == null || inMemoryConnection.isClosed()) {
-                    inMemoryConnection = openPhysicalConnection();
-                }
-                return nonClosingProxy(inMemoryConnection);
-            }
-        }
-        return openPhysicalConnection();
+    public synchronized Connection getConnection() throws SQLException {
+        Connection conn = obtenirConnexionOuverte();
+        return new ConnexionNonFermable(conn);
     }
 
     /**
-     * Exécute un bloc de travail dans une transaction ACID SQLite.
+     * Exécute un traitement dans une transaction SQLite (commit si tout réussit, rollback si erreur).
      */
-    public <T> T inTransaction(SqlWork<T> work) {
-        Connection existing = transactionConnection.get();
-        if (existing != null) {
+    public synchronized <T> T inTransaction(SqlWork<T> work) {
+        // Si une transaction est déjà ouverte, on exécute simplement dans la même transaction
+        if (enTransaction) {
             try {
-                return work.execute(nonClosingProxy(existing));
+                return work.execute(getConnection());
             } catch (RuntimeException e) {
                 throw e;
             } catch (Exception e) {
@@ -150,61 +137,31 @@ public class DatabaseManager implements AutoCloseable {
             }
         }
 
-        Connection physical = null;
-        boolean mustClose = false;
         try {
-            if (inMemory) {
-                synchronized (this) {
-                    if (inMemoryConnection == null || inMemoryConnection.isClosed()) {
-                        inMemoryConnection = openPhysicalConnection();
-                    }
-                    physical = inMemoryConnection;
-                }
-            } else {
-                physical = openPhysicalConnection();
-                mustClose = true;
-            }
+            Connection conn = obtenirConnexionOuverte();
+            demarrerTransaction(conn);
 
-            boolean previousAutoCommit = physical.getAutoCommit();
-            physical.setAutoCommit(false);
-            transactionConnection.set(physical);
             try {
-                T result = work.execute(nonClosingProxy(physical));
-                physical.commit();
-                return result;
-            } catch (Throwable t) {
-                try {
-                    physical.rollback();
-                } catch (SQLException rollbackEx) {
-                    t.addSuppressed(rollbackEx);
-                }
-                if (t instanceof RuntimeException re) {
+                T resultat = work.execute(new ConnexionNonFermable(conn));
+                validerTransaction(conn);
+                return resultat;
+            } catch (Throwable erreur) {
+                annulerTransaction(conn, erreur);
+                if (erreur instanceof RuntimeException re) {
                     throw re;
                 }
-                throw new IllegalStateException("Transaction annulée suite à une erreur.", t);
+                throw new IllegalStateException("Transaction annulée suite à une erreur.", erreur);
             } finally {
-                transactionConnection.remove();
-                try {
-                    physical.setAutoCommit(previousAutoCommit);
-                } catch (SQLException ignored) {
-                    // Ignore restore failure
-                }
+                enTransaction = false;
+                restaurerAutoCommit(conn);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Impossible de démarrer la transaction SQLite.", e);
-        } finally {
-            if (mustClose && physical != null) {
-                try {
-                    physical.close();
-                } catch (SQLException ignored) {
-                    // Ignore close failure
-                }
-            }
         }
     }
 
     /**
-     * Exécute un bloc sans valeur de retour dans une transaction ACID SQLite.
+     * Exécute un traitement sans valeur de retour dans une transaction SQLite.
      */
     public void runInTransaction(SqlVoidWork work) {
         inTransaction(conn -> {
@@ -213,26 +170,60 @@ public class DatabaseManager implements AutoCloseable {
         });
     }
 
-    private Connection openPhysicalConnection() throws SQLException {
-        SQLiteConfig config = new SQLiteConfig();
-        config.enforceForeignKeys(true);
-        config.setBusyTimeout(5000);
-        Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties());
-        try (Statement stmt = conn.createStatement()) {
-            stmt.execute("PRAGMA foreign_keys = ON;");
+    /**
+     * Ouvre la connexion SQLite si elle n'existe pas encore ou si elle a été fermée.
+     */
+    private Connection obtenirConnexionOuverte() throws SQLException {
+        if (connexion == null || connexion.isClosed()) {
+            SQLiteConfig config = new SQLiteConfig();
+            config.enforceForeignKeys(true);
+            config.setBusyTimeout(5000);
+
+            connexion = DriverManager.getConnection(jdbcUrl, config.toProperties());
+            try (Statement stmt = connexion.createStatement()) {
+                stmt.execute("PRAGMA foreign_keys = ON;");
+            }
         }
-        return conn;
+        return connexion;
     }
 
+    private void demarrerTransaction(Connection conn) throws SQLException {
+        conn.setAutoCommit(false);
+        enTransaction = true;
+    }
+
+    private void validerTransaction(Connection conn) throws SQLException {
+        conn.commit();
+    }
+
+    private void annulerTransaction(Connection conn, Throwable erreurInitiale) {
+        try {
+            conn.rollback();
+        } catch (SQLException rollbackEx) {
+            erreurInitiale.addSuppressed(rollbackEx);
+        }
+    }
+
+    private void restaurerAutoCommit(Connection conn) {
+        try {
+            conn.setAutoCommit(true);
+        } catch (SQLException ignored) {
+            // Ignorer si la connexion est déjà fermée
+        }
+    }
+
+    /**
+     * Lit un fichier SQL dans les ressources et exécute chacune de ses instructions.
+     */
     private void executeSqlScriptResource(String resourcePath, boolean transactional) {
         String sqlScript = readResource(resourcePath);
-        List<String> statements = splitSqlStatements(sqlScript);
+        List<String> instructions = splitSqlStatements(sqlScript);
 
         if (transactional) {
-            runInTransaction(conn -> executeStatements(conn, statements, true));
+            runInTransaction(conn -> executeStatements(conn, instructions, true));
         } else {
             try (Connection conn = getConnection()) {
-                executeStatements(conn, statements, false);
+                executeStatements(conn, instructions, false);
             } catch (SQLException e) {
                 throw new IllegalStateException("Erreur lors de l'exécution du script SQL : " + resourcePath, e);
             }
@@ -248,6 +239,7 @@ public class DatabaseManager implements AutoCloseable {
                     continue;
                 }
                 String upper = sql.toUpperCase(Locale.ROOT);
+                // Dans une transaction Java, on ignore les BEGIN / COMMIT / PRAGMA du fichier seed.sql
                 if (skipTransactionControl && (upper.equals("BEGIN")
                         || upper.equals("BEGIN TRANSACTION")
                         || upper.equals("COMMIT")
@@ -264,199 +256,99 @@ public class DatabaseManager implements AutoCloseable {
             if (is == null) {
                 throw new IllegalStateException("Ressource SQL introuvable dans le classpath : " + resourcePath);
             }
+            StringBuilder contenu = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                return reader.lines().collect(Collectors.joining("\n"));
+                String ligne;
+                while ((ligne = reader.readLine()) != null) {
+                    contenu.append(ligne).append('\n');
+                }
             }
+            return contenu.toString();
         } catch (IOException e) {
             throw new IllegalStateException("Erreur de lecture de la ressource SQL : " + resourcePath, e);
         }
     }
 
     /**
-     * Découpe un script SQL SQLite en instructions exécutables, en gérant les chaînes,
-     * les commentaires et les blocs {@code CREATE TRIGGER ... BEGIN ... END;}.
+     * Découpe un script SQL en instructions exécutables.
+     * Gère les commentaires (--), les chaînes ('...') et les blocs BEGIN ... END; des triggers.
      */
     public static List<String> splitSqlStatements(String script) {
-        List<String> result = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
+        List<String> instructions = new ArrayList<>();
+        StringBuilder courante = new StringBuilder();
+        boolean dansChaine = false;
+        boolean dansTrigger = false;
 
-        boolean inSingleQuote = false;
-        boolean inDoubleQuote = false;
-        boolean inLineComment = false;
-        boolean inBlockComment = false;
-        boolean inTrigger = false;
-        int triggerBeginDepth = 0;
+        for (String ligne : script.split("\\R")) {
+            for (int i = 0; i < ligne.length(); i++) {
+                char c = ligne.charAt(i);
+                char suivant = (i + 1 < ligne.length()) ? ligne.charAt(i + 1) : '\0';
 
-        int len = script.length();
-        for (int i = 0; i < len; i++) {
-            char c = script.charAt(i);
-            char next = (i + 1 < len) ? script.charAt(i + 1) : '\0';
-
-            if (inLineComment) {
-                if (c == '\n') {
-                    inLineComment = false;
+                // Ignorer les commentaires "-- ..." situés en dehors d'une chaîne de texte
+                if (!dansChaine && c == '-' && suivant == '-') {
+                    break;
                 }
-                continue;
-            }
 
-            if (inBlockComment) {
-                if (c == '*' && next == '/') {
-                    inBlockComment = false;
-                    i++;
-                }
-                continue;
-            }
-
-            if (inSingleQuote) {
-                current.append(c);
-                if (c == '\'' && next == '\'') {
-                    current.append(next);
-                    i++;
-                } else if (c == '\'') {
-                    inSingleQuote = false;
-                }
-                continue;
-            }
-
-            if (inDoubleQuote) {
-                current.append(c);
-                if (c == '"' && next == '"') {
-                    current.append(next);
-                    i++;
-                } else if (c == '"') {
-                    inDoubleQuote = false;
-                }
-                continue;
-            }
-
-            if (c == '-' && next == '-') {
-                inLineComment = true;
-                i++;
-                continue;
-            }
-
-            if (c == '/' && next == '*') {
-                inBlockComment = true;
-                i++;
-                continue;
-            }
-
-            if (c == '\'') {
-                inSingleQuote = true;
-                current.append(c);
-                continue;
-            }
-
-            if (c == '"') {
-                inDoubleQuote = true;
-                current.append(c);
-                continue;
-            }
-
-            current.append(c);
-
-            // Détecter les mots-clés SQL hors chaînes/commentaires
-            if (!inTrigger && isStatementTriggerHeader(current)) {
-                inTrigger = true;
-            }
-
-            if (inTrigger && isWordBoundaryEnd(script, i)) {
-                String tailWord = extractTrailingWord(current);
-                if ("BEGIN".equalsIgnoreCase(tailWord) || "CASE".equalsIgnoreCase(tailWord)) {
-                    triggerBeginDepth++;
-                } else if ("END".equalsIgnoreCase(tailWord) && triggerBeginDepth > 0) {
-                    triggerBeginDepth--;
-                }
-            }
-
-            if (c == ';') {
-                if (!inTrigger || triggerBeginDepth == 0) {
-                    String statement = current.toString().trim();
-                    if (statement.endsWith(";")) {
-                        statement = statement.substring(0, statement.length() - 1).trim();
+                // Gérer les chaînes '...' (avec l'échappement SQL '')
+                if (c == '\'') {
+                    courante.append(c);
+                    if (dansChaine && suivant == '\'') {
+                        courante.append(suivant);
+                        i++;
+                    } else {
+                        dansChaine = !dansChaine;
                     }
-                    if (!statement.isEmpty()) {
-                        result.add(statement);
+                    continue;
+                }
+
+                courante.append(c);
+
+                // Si on rencontre ";" hors chaîne, on vérifie si l'instruction est terminée
+                if (!dansChaine && c == ';') {
+                    String texte = courante.toString().trim();
+                    String maj = texte.toUpperCase(Locale.ROOT).replaceAll("\\s+", " ");
+                    if (!dansTrigger && (maj.startsWith("CREATE TRIGGER")
+                            || maj.startsWith("CREATE TEMP TRIGGER")
+                            || maj.startsWith("CREATE TEMPORARY TRIGGER"))) {
+                        dansTrigger = true;
                     }
-                    current.setLength(0);
-                    inTrigger = false;
-                    triggerBeginDepth = 0;
+                    // Un trigger contient des ";" internes : il se termine uniquement sur "END;"
+                    if (dansTrigger && !maj.endsWith("END;") && !maj.endsWith("END ;")) {
+                        continue;
+                    }
+                    String sql = texte.substring(0, texte.length() - 1).trim();
+                    if (!sql.isEmpty()) {
+                        instructions.add(sql);
+                    }
+                    courante.setLength(0);
+                    dansTrigger = false;
                 }
             }
+            courante.append('\n');
         }
 
-        String remaining = current.toString().trim();
-        if (remaining.endsWith(";")) {
-            remaining = remaining.substring(0, remaining.length() - 1).trim();
+        String reste = courante.toString().trim();
+        if (!reste.isEmpty()) {
+            instructions.add(reste);
         }
-        if (!remaining.isEmpty()) {
-            result.add(remaining);
-        }
-
-        return result;
+        return instructions;
     }
 
-    private static boolean isStatementTriggerHeader(StringBuilder current) {
-        String normalized = current.toString().trim().replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
-        return normalized.startsWith("CREATE TRIGGER")
-                || normalized.startsWith("CREATE TEMP TRIGGER")
-                || normalized.startsWith("CREATE TEMPORARY TRIGGER");
-    }
-
-    private static boolean isWordBoundaryEnd(String script, int index) {
-        char c = script.charAt(index);
-        if (!Character.isLetterOrDigit(c) && c != '_') {
-            return false;
-        }
-        if (index + 1 >= script.length()) {
-            return true;
-        }
-        char next = script.charAt(index + 1);
-        return !Character.isLetterOrDigit(next) && next != '_';
-    }
-
-    private static String extractTrailingWord(StringBuilder sb) {
-        int end = sb.length();
-        int start = end;
-        while (start > 0) {
-            char c = sb.charAt(start - 1);
-            if (Character.isLetterOrDigit(c) || c == '_') {
-                start--;
-            } else {
-                break;
-            }
-        }
-        return sb.substring(start, end);
-    }
-
-    private static Connection nonClosingProxy(Connection delegate) {
-        return (Connection) Proxy.newProxyInstance(
-                Connection.class.getClassLoader(),
-                new Class<?>[]{Connection.class},
-                (proxy, method, args) -> {
-                    if ("close".equals(method.getName()) && (args == null || args.length == 0)) {
-                        return null;
-                    }
-                    try {
-                        return method.invoke(delegate, args);
-                    } catch (java.lang.reflect.InvocationTargetException e) {
-                        throw e.getTargetException();
-                    }
-                }
-        );
-    }
-
+    /**
+     * Ferme proprement la connexion SQLite à l'arrêt de l'application.
+     */
     @Override
-    public void close() {
-        if (inMemoryConnection != null) {
+    public synchronized void close() {
+        if (connexion != null) {
             try {
-                if (!inMemoryConnection.isClosed()) {
-                    inMemoryConnection.close();
+                if (!connexion.isClosed()) {
+                    connexion.close();
                 }
             } catch (SQLException ignored) {
-                // Ignore close failure
+                // Ignorer les erreurs lors de la fermeture finale
             } finally {
-                inMemoryConnection = null;
+                connexion = null;
+                enTransaction = false;
             }
         }
     }

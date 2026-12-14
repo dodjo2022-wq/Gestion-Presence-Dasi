@@ -16,6 +16,7 @@ import java.util.Optional;
 
 /**
  * DAO d'accès à la table {@code affectations}.
+ * Relie une classe et une matière à un unique enseignant.
  */
 public class AffectationDAO {
 
@@ -34,19 +35,28 @@ public class AffectationDAO {
         this.databaseManager = databaseManager;
     }
 
+    /**
+     * Recherche une affectation par son identifiant.
+     */
     public Optional<Affectation> findById(long id) {
         String sql = BASE_SELECT + "WHERE a.id = ?";
         try (Connection conn = databaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la lecture de l'affectation " + id);
         }
     }
 
+    /**
+     * Recherche l'affectation correspondant au couple (classe, matière).
+     */
     public Optional<Affectation> findByClasseAndMatiere(long classeId, long matiereId) {
         String sql = BASE_SELECT + "WHERE a.classe_id = ? AND a.matiere_id = ?";
         try (Connection conn = databaseManager.getConnection();
@@ -54,13 +64,19 @@ public class AffectationDAO {
             ps.setLong(1, classeId);
             ps.setLong(2, matiereId);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la recherche d'affectation (classe, matière)");
         }
     }
 
+    /**
+     * Retourne toutes les affectations triées par classe puis par code matière.
+     */
     public List<Affectation> findAll() {
         String sql = BASE_SELECT + "ORDER BY c.nom, m.code";
         try (Connection conn = databaseManager.getConnection();
@@ -76,6 +92,9 @@ public class AffectationDAO {
         }
     }
 
+    /**
+     * Retourne toutes les affectations d'un enseignant donné.
+     */
     public List<Affectation> findByEnseignantId(long enseignantId) {
         String sql = BASE_SELECT + "WHERE a.enseignant_id = ? ORDER BY c.nom, m.code";
         try (Connection conn = databaseManager.getConnection();
@@ -89,10 +108,14 @@ public class AffectationDAO {
                 return list;
             }
         } catch (SQLException e) {
-            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des affectations de l'enseignant");
+            throw DaoUtils.translateSqlException(
+                    e, "Erreur lors de la récupération des affectations de l'enseignant");
         }
     }
 
+    /**
+     * Retourne les classes distinctes dans lesquelles un enseignant intervient.
+     */
     public List<Classe> findClassesByEnseignantId(long enseignantId) {
         String sql = "SELECT DISTINCT c.id, c.nom, c.niveau, c.annee_scolaire "
                 + "FROM classes c "
@@ -115,10 +138,14 @@ public class AffectationDAO {
                 return list;
             }
         } catch (SQLException e) {
-            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des classes de l'enseignant");
+            throw DaoUtils.translateSqlException(
+                    e, "Erreur lors de la récupération des classes de l'enseignant");
         }
     }
 
+    /**
+     * Retourne les matières enseignées par un enseignant dans une classe précise.
+     */
     public List<Matiere> findMatieresByEnseignantAndClasse(long enseignantId, long classeId) {
         String sql = "SELECT m.id, m.code, m.nom "
                 + "FROM matieres m "
@@ -141,10 +168,14 @@ public class AffectationDAO {
                 return list;
             }
         } catch (SQLException e) {
-            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des matières de l'enseignant");
+            throw DaoUtils.translateSqlException(
+                    e, "Erreur lors de la récupération des matières de l'enseignant");
         }
     }
 
+    /**
+     * Indique si un enseignant possède au moins une affectation dans une classe donnée.
+     */
     public boolean existsByEnseignantAndClasse(long enseignantId, long classeId) {
         String sql = "SELECT 1 FROM affectations WHERE enseignant_id = ? AND classe_id = ? LIMIT 1";
         try (Connection conn = databaseManager.getConnection();
@@ -159,6 +190,9 @@ public class AffectationDAO {
         }
     }
 
+    /**
+     * Insère une nouvelle affectation en base et retourne l'objet complet avec les libellés.
+     */
     public Affectation insert(Affectation affectation) {
         String sql = "INSERT INTO affectations (classe_id, matiere_id, enseignant_id) VALUES (?, ?, ?)";
         try (Connection conn = databaseManager.getConnection();
@@ -175,6 +209,9 @@ public class AffectationDAO {
         }
     }
 
+    /**
+     * Change l'enseignant titulaire d'une affectation existante.
+     */
     public boolean updateEnseignant(long affectationId, long nouvelEnseignantId) {
         String sql = "UPDATE affectations SET enseignant_id = ? WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();
@@ -187,6 +224,9 @@ public class AffectationDAO {
         }
     }
 
+    /**
+     * Supprime une affectation par son identifiant.
+     */
     public boolean deleteById(long id) {
         String sql = "DELETE FROM affectations WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();

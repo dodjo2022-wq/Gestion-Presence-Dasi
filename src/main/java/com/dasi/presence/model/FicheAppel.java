@@ -145,12 +145,22 @@ public class FicheAppel {
         this.createdAt = createdAt;
     }
 
+    /**
+     * Retourne la liste des lignes de présence (en lecture seule pour protéger l'intégrité de la fiche).
+     */
     public List<LignePresence> getLignes() {
         return Collections.unmodifiableList(lignes);
     }
 
+    /**
+     * Remplace les lignes de présence de la fiche (en copiant la liste reçue).
+     */
     public void setLignes(List<LignePresence> lignes) {
-        this.lignes = lignes != null ? new ArrayList<>(lignes) : new ArrayList<>();
+        if (lignes == null) {
+            this.lignes = new ArrayList<>();
+        } else {
+            this.lignes = new ArrayList<>(lignes);
+        }
     }
 
     public boolean isValidee() {

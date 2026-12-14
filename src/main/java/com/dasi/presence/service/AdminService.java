@@ -15,9 +15,13 @@ import com.dasi.presence.model.Role;
 import com.dasi.presence.model.Utilisateur;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
- * Service d'administration réservé strictement au rôle {@link Role#ADMIN}.
+ * Service d'administration réservé uniquement au rôle {@link Role#ADMIN}.
+ * <p>
+ * Permet de gérer les utilisateurs, les classes, les étudiants, les matières
+ * et les affectations (un seul enseignant par couple classe / matière).
  */
 public class AdminService {
 
@@ -42,10 +46,13 @@ public class AdminService {
         this.affectationDAO = affectationDAO;
     }
 
-    // ------------------------------------------------------------------------
-    // Gestion des utilisateurs
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 1. Gestion des utilisateurs
+    // ========================================================================
 
+    /**
+     * Crée un nouvel utilisateur (administrateur ou enseignant) avec un mot de passe haché.
+     */
     public Utilisateur creerUtilisateur(String nom, String prenom, String email, String motDePasseClair, Role role) {
         authService.requireAdmin();
         requireNonBlank(nom, "Le nom est obligatoire.");
@@ -55,15 +62,15 @@ public class AdminService {
             throw new BusinessRuleException("Le rôle est obligatoire.");
         }
 
-        String normalizedEmail = email.trim();
-        if (utilisateurDAO.findByEmail(normalizedEmail).isPresent()) {
-            throw new BusinessRuleException("Un utilisateur avec cet email existe déjà : " + normalizedEmail);
+        String emailPropre = email.trim();
+        if (utilisateurDAO.findByEmail(emailPropre).isPresent()) {
+            throw new BusinessRuleException("Un utilisateur avec cet email existe déjà : " + emailPropre);
         }
 
         Utilisateur u = new Utilisateur();
         u.setNom(nom.trim());
         u.setPrenom(prenom.trim());
-        u.setEmail(normalizedEmail);
+        u.setEmail(emailPropre);
         u.setMotDePasseHash(authService.hashPassword(motDePasseClair));
         u.setRole(role);
         u.setActif(true);
@@ -80,39 +87,47 @@ public class AdminService {
         return utilisateurDAO.findByRole(Role.ENSEIGNANT);
     }
 
+    /**
+     * Désactive un compte utilisateur (sauf le compte administrateur actuellement connecté).
+     */
     public void desactiverUtilisateur(long utilisateurId) {
         Utilisateur admin = authService.requireAdmin();
-        Utilisateur cible = utilisateurDAO.findById(utilisateurId)
-                .orElseThrow(() -> new NotFoundException("Utilisateur introuvable : " + utilisateurId));
+        Utilisateur cible = trouverUtilisateurOuErreur(utilisateurId);
+
         if (admin.getId().equals(cible.getId())) {
             throw new BusinessRuleException("Impossible de désactiver le compte administrateur actuellement connecté.");
         }
         utilisateurDAO.updateActif(utilisateurId, false);
     }
 
+    /**
+     * Réactive un compte utilisateur.
+     */
     public void activerUtilisateur(long utilisateurId) {
         authService.requireAdmin();
-        utilisateurDAO.findById(utilisateurId)
-                .orElseThrow(() -> new NotFoundException("Utilisateur introuvable : " + utilisateurId));
+        trouverUtilisateurOuErreur(utilisateurId);
         utilisateurDAO.updateActif(utilisateurId, true);
     }
 
-    // ------------------------------------------------------------------------
-    // Gestion des classes
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 2. Gestion des classes
+    // ========================================================================
 
+    /**
+     * Crée une nouvelle classe si son nom n'existe pas déjà.
+     */
     public Classe creerClasse(String nom, String niveau, String anneeScolaire) {
         authService.requireAdmin();
         requireNonBlank(nom, "Le nom de la classe est obligatoire.");
         requireNonBlank(niveau, "Le niveau de la classe est obligatoire.");
         requireNonBlank(anneeScolaire, "L'année scolaire est obligatoire.");
 
-        String normalizedNom = nom.trim();
-        if (classeDAO.findByNom(normalizedNom).isPresent()) {
-            throw new BusinessRuleException("Une classe avec ce nom existe déjà : " + normalizedNom);
+        String nomPropre = nom.trim();
+        if (classeDAO.findByNom(nomPropre).isPresent()) {
+            throw new BusinessRuleException("Une classe avec ce nom existe déjà : " + nomPropre);
         }
 
-        Classe classe = new Classe(null, normalizedNom, niveau.trim(), anneeScolaire.trim());
+        Classe classe = new Classe(null, nomPropre, niveau.trim(), anneeScolaire.trim());
         return classeDAO.insert(classe);
     }
 
@@ -121,84 +136,84 @@ public class AdminService {
         return classeDAO.findAll();
     }
 
-    // ------------------------------------------------------------------------
-    // Gestion des étudiants (appartenance stricte à une seule classe)
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 3. Gestion des étudiants (un étudiant appartient à une seule classe)
+    // ========================================================================
 
+    /**
+     * Inscrit un nouvel étudiant dans une classe existante.
+     */
     public Etudiant creerEtudiant(String matricule, String nom, String prenom, String email, long classeId) {
         authService.requireAdmin();
         requireNonBlank(matricule, "Le matricule est obligatoire.");
         requireNonBlank(nom, "Le nom de l'étudiant est obligatoire.");
         requireNonBlank(prenom, "Le prénom de l'étudiant est obligatoire.");
 
-        classeDAO.findById(classeId)
-                .orElseThrow(() -> new NotFoundException("Classe introuvable : " + classeId));
+        trouverClasseOuErreur(classeId);
 
-        String normalizedMatricule = matricule.trim();
-        if (etudiantDAO.findByMatricule(normalizedMatricule).isPresent()) {
-            throw new BusinessRuleException("Un étudiant avec ce matricule existe déjà : " + normalizedMatricule);
+        String matriculePropre = matricule.trim();
+        if (etudiantDAO.findByMatricule(matriculePropre).isPresent()) {
+            throw new BusinessRuleException("Un étudiant avec ce matricule existe déjà : " + matriculePropre);
         }
 
-        Etudiant etudiant = new Etudiant(
-                null,
-                normalizedMatricule,
-                nom.trim(),
-                prenom.trim(),
-                email != null && !email.isBlank() ? email.trim() : null,
-                classeId
-        );
+        String emailPropre = nettoyerTexteOptionnel(email);
+        Etudiant etudiant = new Etudiant(null, matriculePropre, nom.trim(), prenom.trim(), emailPropre, classeId);
         return etudiantDAO.insert(etudiant);
     }
 
-    public Etudiant modifierEtudiant(long etudiantId, String matricule, String nom, String prenom, String email, long classeId) {
+    /**
+     * Modifie les informations d'un étudiant existant.
+     */
+    public Etudiant modifierEtudiant(long etudiantId, String matricule, String nom, String prenom, String email,
+                                     long classeId) {
         authService.requireAdmin();
         requireNonBlank(matricule, "Le matricule est obligatoire.");
         requireNonBlank(nom, "Le nom de l'étudiant est obligatoire.");
         requireNonBlank(prenom, "Le prénom de l'étudiant est obligatoire.");
 
-        Etudiant existant = etudiantDAO.findById(etudiantId)
-                .orElseThrow(() -> new NotFoundException("Étudiant introuvable : " + etudiantId));
-        classeDAO.findById(classeId)
-                .orElseThrow(() -> new NotFoundException("Classe introuvable : " + classeId));
+        Etudiant existant = trouverEtudiantOuErreur(etudiantId);
+        trouverClasseOuErreur(classeId);
 
-        String normalizedMatricule = matricule.trim();
-        etudiantDAO.findByMatricule(normalizedMatricule).ifPresent(other -> {
-            if (!other.getId().equals(etudiantId)) {
-                throw new BusinessRuleException("Un autre étudiant possède déjà ce matricule : " + normalizedMatricule);
-            }
-        });
+        // Vérifier que le matricule n'est pas déjà utilisé par un autre étudiant
+        String matriculePropre = matricule.trim();
+        Optional<Etudiant> autreEtudiant = etudiantDAO.findByMatricule(matriculePropre);
+        if (autreEtudiant.isPresent() && !autreEtudiant.get().getId().equals(etudiantId)) {
+            throw new BusinessRuleException("Un autre étudiant possède déjà ce matricule : " + matriculePropre);
+        }
 
-        existant.setMatricule(normalizedMatricule);
+        existant.setMatricule(matriculePropre);
         existant.setNom(nom.trim());
         existant.setPrenom(prenom.trim());
-        existant.setEmail(email != null && !email.isBlank() ? email.trim() : null);
+        existant.setEmail(nettoyerTexteOptionnel(email));
         existant.setClasseId(classeId);
         etudiantDAO.update(existant);
-        return etudiantDAO.findById(etudiantId).orElseThrow();
+        return trouverEtudiantOuErreur(etudiantId);
     }
 
+    /**
+     * Supprime un étudiant de la base.
+     */
     public void supprimerEtudiant(long etudiantId) {
         authService.requireAdmin();
-        etudiantDAO.findById(etudiantId)
-                .orElseThrow(() -> new NotFoundException("Étudiant introuvable : " + etudiantId));
+        trouverEtudiantOuErreur(etudiantId);
         etudiantDAO.deleteById(etudiantId);
     }
 
+    /**
+     * Déplace un étudiant vers une nouvelle classe (il quitte son ancienne classe).
+     */
     public Etudiant changerClasseEtudiant(long etudiantId, long nouvelleClasseId) {
         authService.requireAdmin();
-        etudiantDAO.findById(etudiantId)
-                .orElseThrow(() -> new NotFoundException("Étudiant introuvable : " + etudiantId));
-        classeDAO.findById(nouvelleClasseId)
-                .orElseThrow(() -> new NotFoundException("Classe introuvable : " + nouvelleClasseId));
+        trouverEtudiantOuErreur(etudiantId);
+        trouverClasseOuErreur(nouvelleClasseId);
 
         etudiantDAO.updateClasse(etudiantId, nouvelleClasseId);
-        return etudiantDAO.findById(etudiantId).orElseThrow();
+        return trouverEtudiantOuErreur(etudiantId);
     }
 
     public List<Etudiant> listerEtudiantsParClasse(long classeId) {
         authService.requireAdmin();
-        classeDAO.findById(classeId)
-                .orElseThrow(() -> new NotFoundException("Classe introuvable : " + classeId));
+        trouverClasseOuErreur(classeId);
         return etudiantDAO.findByClasseId(classeId);
     }
 
@@ -207,21 +222,24 @@ public class AdminService {
         return etudiantDAO.findAll();
     }
 
-    // ------------------------------------------------------------------------
-    // Gestion des matières
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 4. Gestion des matières
+    // ========================================================================
 
+    /**
+     * Crée une nouvelle matière si son code n'existe pas déjà.
+     */
     public Matiere creerMatiere(String code, String nom) {
         authService.requireAdmin();
         requireNonBlank(code, "Le code de la matière est obligatoire.");
         requireNonBlank(nom, "Le nom de la matière est obligatoire.");
 
-        String normalizedCode = code.trim();
-        if (matiereDAO.findByCode(normalizedCode).isPresent()) {
-            throw new BusinessRuleException("Une matière avec ce code existe déjà : " + normalizedCode);
+        String codePropre = code.trim();
+        if (matiereDAO.findByCode(codePropre).isPresent()) {
+            throw new BusinessRuleException("Une matière avec ce code existe déjà : " + codePropre);
         }
 
-        return matiereDAO.insert(new Matiere(null, normalizedCode, nom.trim()));
+        return matiereDAO.insert(new Matiere(null, codePropre, nom.trim()));
     }
 
     public List<Matiere> listerMatieres() {
@@ -229,18 +247,18 @@ public class AdminService {
         return matiereDAO.findAll();
     }
 
-    // ------------------------------------------------------------------------
-    // Gestion des affectations (unicité sur (classe, matière))
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 5. Gestion des affectations (1 seul enseignant par couple classe / matière)
+    // ========================================================================
 
+    /**
+     * Attribue une matière d'une classe à un enseignant actif.
+     */
     public Affectation attribuerMatiereEnseignant(long classeId, long matiereId, long enseignantId) {
         authService.requireAdmin();
-        classeDAO.findById(classeId)
-                .orElseThrow(() -> new NotFoundException("Classe introuvable : " + classeId));
-        matiereDAO.findById(matiereId)
-                .orElseThrow(() -> new NotFoundException("Matière introuvable : " + matiereId));
-        Utilisateur enseignant = utilisateurDAO.findById(enseignantId)
-                .orElseThrow(() -> new NotFoundException("Enseignant introuvable : " + enseignantId));
+        trouverClasseOuErreur(classeId);
+        trouverMatiereOuErreur(matiereId);
+        Utilisateur enseignant = trouverUtilisateurOuErreur(enseignantId);
 
         validateEnseignantEligible(enseignant);
 
@@ -252,17 +270,18 @@ public class AdminService {
         return affectationDAO.insert(new Affectation(null, classeId, matiereId, enseignantId));
     }
 
+    /**
+     * Remplace l'enseignant d'une affectation existante sans créer de doublon.
+     */
     public Affectation reattribuerMatiere(long affectationId, long nouvelEnseignantId) {
         authService.requireAdmin();
-        affectationDAO.findById(affectationId)
-                .orElseThrow(() -> new NotFoundException("Affectation introuvable : " + affectationId));
-        Utilisateur enseignant = utilisateurDAO.findById(nouvelEnseignantId)
-                .orElseThrow(() -> new NotFoundException("Enseignant introuvable : " + nouvelEnseignantId));
+        trouverAffectationOuErreur(affectationId);
+        Utilisateur enseignant = trouverUtilisateurOuErreur(nouvelEnseignantId);
 
         validateEnseignantEligible(enseignant);
 
         affectationDAO.updateEnseignant(affectationId, nouvelEnseignantId);
-        return affectationDAO.findById(affectationId).orElseThrow();
+        return trouverAffectationOuErreur(affectationId);
     }
 
     public List<Affectation> listerAffectations() {
@@ -270,9 +289,54 @@ public class AdminService {
         return affectationDAO.findAll();
     }
 
+    // ========================================================================
+    // Méthodes privées de vérification
+    // ========================================================================
+
+    private Utilisateur trouverUtilisateurOuErreur(long utilisateurId) {
+        Optional<Utilisateur> resultat = utilisateurDAO.findById(utilisateurId);
+        if (resultat.isEmpty()) {
+            throw new NotFoundException("Utilisateur introuvable : " + utilisateurId);
+        }
+        return resultat.get();
+    }
+
+    private Classe trouverClasseOuErreur(long classeId) {
+        Optional<Classe> resultat = classeDAO.findById(classeId);
+        if (resultat.isEmpty()) {
+            throw new NotFoundException("Classe introuvable : " + classeId);
+        }
+        return resultat.get();
+    }
+
+    private Etudiant trouverEtudiantOuErreur(long etudiantId) {
+        Optional<Etudiant> resultat = etudiantDAO.findById(etudiantId);
+        if (resultat.isEmpty()) {
+            throw new NotFoundException("Étudiant introuvable : " + etudiantId);
+        }
+        return resultat.get();
+    }
+
+    private Matiere trouverMatiereOuErreur(long matiereId) {
+        Optional<Matiere> resultat = matiereDAO.findById(matiereId);
+        if (resultat.isEmpty()) {
+            throw new NotFoundException("Matière introuvable : " + matiereId);
+        }
+        return resultat.get();
+    }
+
+    private Affectation trouverAffectationOuErreur(long affectationId) {
+        Optional<Affectation> resultat = affectationDAO.findById(affectationId);
+        if (resultat.isEmpty()) {
+            throw new NotFoundException("Affectation introuvable : " + affectationId);
+        }
+        return resultat.get();
+    }
+
     private void validateEnseignantEligible(Utilisateur utilisateur) {
         if (utilisateur.getRole() != Role.ENSEIGNANT) {
-            throw new BusinessRuleException("Seul un utilisateur avec le rôle ENSEIGNANT peut recevoir une affectation.");
+            throw new BusinessRuleException(
+                    "Seul un utilisateur avec le rôle ENSEIGNANT peut recevoir une affectation.");
         }
         if (!utilisateur.isActif()) {
             throw new BusinessRuleException("Impossible d'affecter une matière à un enseignant désactivé.");
@@ -283,5 +347,12 @@ public class AdminService {
         if (value == null || value.isBlank()) {
             throw new BusinessRuleException(message);
         }
+    }
+
+    private String nettoyerTexteOptionnel(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
     }
 }

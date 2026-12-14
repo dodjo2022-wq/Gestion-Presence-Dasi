@@ -36,6 +36,9 @@ public class FicheAppelDAO {
         this.databaseManager = databaseManager;
     }
 
+    /**
+     * Recherche une fiche d'appel complète (en-tête + lignes de présence) par son identifiant.
+     */
     public Optional<FicheAppel> findById(long id) {
         String sql = SELECT_FICHE + "WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();
@@ -54,40 +57,83 @@ public class FicheAppelDAO {
         }
     }
 
+    /**
+     * Retourne les fiches d'appel liées à une affectation donnée.
+     */
     public List<FicheAppel> findByAffectationId(long affectationId) {
         String sql = SELECT_FICHE + "WHERE affectation_id = ? ORDER BY date_appel DESC, numero_seance DESC";
-        return queryFiches(sql, ps -> ps.setLong(1, affectationId));
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, affectationId);
+            return lireFichesAvecLignes(conn, ps);
+        } catch (SQLException e) {
+            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des fiches d'appel");
+        }
     }
 
+    /**
+     * Retourne les fiches d'appel d'une classe à une date précise.
+     */
     public List<FicheAppel> findByClasseAndDate(long classeId, LocalDate dateAppel) {
         String sql = SELECT_FICHE + "WHERE classe_id = ? AND date_appel = ? ORDER BY heure_appel, numero_seance";
-        return queryFiches(sql, ps -> {
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, classeId);
             ps.setString(2, SqlDateUtils.formatDate(dateAppel));
-        });
+            return lireFichesAvecLignes(conn, ps);
+        } catch (SQLException e) {
+            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des fiches d'appel");
+        }
     }
 
+    /**
+     * Retourne les fiches d'appel d'une classe, d'une matière et d'une date données.
+     */
     public List<FicheAppel> findByClasseAndMatiereAndDate(long classeId, long matiereId, LocalDate dateAppel) {
         String sql = SELECT_FICHE
                 + "WHERE classe_id = ? AND matiere_id = ? AND date_appel = ? ORDER BY numero_seance";
-        return queryFiches(sql, ps -> {
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, classeId);
             ps.setLong(2, matiereId);
             ps.setString(3, SqlDateUtils.formatDate(dateAppel));
-        });
+            return lireFichesAvecLignes(conn, ps);
+        } catch (SQLException e) {
+            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des fiches d'appel");
+        }
     }
 
+    /**
+     * Retourne toutes les fiches d'appel créées par un enseignant.
+     */
     public List<FicheAppel> findByEnseignantId(long enseignantId) {
-        String sql = SELECT_FICHE + "WHERE enseignant_id = ? ORDER BY date_appel DESC, heure_appel DESC, numero_seance DESC";
-        return queryFiches(sql, ps -> ps.setLong(1, enseignantId));
+        String sql = SELECT_FICHE
+                + "WHERE enseignant_id = ? ORDER BY date_appel DESC, heure_appel DESC, numero_seance DESC";
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, enseignantId);
+            return lireFichesAvecLignes(conn, ps);
+        } catch (SQLException e) {
+            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des fiches d'appel");
+        }
     }
 
+    /**
+     * Retourne l'ensemble des fiches d'appel de l'établissement.
+     */
     public List<FicheAppel> findAll() {
         String sql = SELECT_FICHE + "ORDER BY date_appel DESC, heure_appel DESC, numero_seance DESC";
-        return queryFiches(sql, ps -> {
-        });
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            return lireFichesAvecLignes(conn, ps);
+        } catch (SQLException e) {
+            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des fiches d'appel");
+        }
     }
 
+    /**
+     * Calcule le prochain numéro de séance pour une classe, une matière et une date données.
+     */
     public int findNextNumeroSeance(long classeId, long matiereId, LocalDate dateAppel) {
         String sql = "SELECT COALESCE(MAX(numero_seance), 0) + 1 "
                 + "FROM fiches_appel WHERE classe_id = ? AND matiere_id = ? AND date_appel = ?";
@@ -97,15 +143,22 @@ public class FicheAppelDAO {
             ps.setLong(2, matiereId);
             ps.setString(3, SqlDateUtils.formatDate(dateAppel));
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 1;
+                if (rs.next()) {
+                    return rs.getInt(1);
+                }
+                return 1;
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors du calcul du numéro de séance");
         }
     }
 
+    /**
+     * Insère une nouvelle fiche d'appel et toutes ses lignes de présence dans une même transaction.
+     */
     public FicheAppel insert(FicheAppel fiche) {
         return databaseManager.inTransaction(conn -> {
+            // 1. Insertion de l'en-tête de la fiche d'appel
             String insertFicheSql = "INSERT INTO fiches_appel ("
                     + "affectation_id, classe_id, classe_nom_snapshot, "
                     + "matiere_id, matiere_nom_snapshot, enseignant_id, enseignant_nom_snapshot, "
@@ -138,6 +191,7 @@ public class FicheAppelDAO {
                 ficheId = DaoUtils.extractGeneratedId(ps);
             }
 
+            // 2. Insertion de toutes les lignes de présence des étudiants
             String insertLigneSql = "INSERT INTO lignes_presence ("
                     + "fiche_appel_id, etudiant_id, etudiant_matricule_snapshot, "
                     + "etudiant_nom_snapshot, etudiant_prenom_snapshot, statut, commentaire"
@@ -169,6 +223,9 @@ public class FicheAppelDAO {
         });
     }
 
+    /**
+     * Met à jour le statut et le commentaire d'un étudiant sur une fiche (si elle est encore en brouillon).
+     */
     public boolean updateLignePresenceByEtudiant(long ficheId, long etudiantId, StatutPresence statut, String commentaire) {
         String sql = "UPDATE lignes_presence SET statut = ?, commentaire = ? "
                 + "WHERE fiche_appel_id = ? AND etudiant_id = ?";
@@ -188,12 +245,16 @@ public class FicheAppelDAO {
         }
     }
 
+    /**
+     * Rafraîchit une dernière fois les snapshots des étudiants puis passe la fiche au statut {@code VALIDEE}.
+     */
     public void validerFiche(long ficheId,
                              String classeNomSnapshot,
                              String matiereNomSnapshot,
                              String enseignantNomSnapshot,
                              LocalDateTime valideeLe) {
         databaseManager.runInTransaction(conn -> {
+            // 1. Figer les informations actuelles des étudiants dans les colonnes snapshot
             String refreshLignesSql = "UPDATE lignes_presence "
                     + "SET etudiant_matricule_snapshot = ("
                     + "        SELECT e.matricule FROM etudiants e WHERE e.id = lignes_presence.etudiant_id"
@@ -212,6 +273,7 @@ public class FicheAppelDAO {
                 ps.executeUpdate();
             }
 
+            // 2. Verrouiller la fiche en passant son statut à VALIDEE
             String validateFicheSql = "UPDATE fiches_appel "
                     + "SET classe_nom_snapshot = ?, "
                     + "    matiere_nom_snapshot = ?, "
@@ -230,22 +292,19 @@ public class FicheAppelDAO {
         });
     }
 
-    private List<FicheAppel> queryFiches(String sql, StatementBinder binder) {
-        try (Connection conn = databaseManager.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            binder.bind(ps);
-            try (ResultSet rs = ps.executeQuery()) {
-                List<FicheAppel> list = new ArrayList<>();
-                while (rs.next()) {
-                    FicheAppel fiche = mapFicheRow(rs);
-                    fiche.setLignes(findLignesByFicheId(conn, fiche.getId()));
-                    list.add(fiche);
-                }
-                return list;
+    /**
+     * Lit la liste des fiches retournées par une requête et charge leurs lignes de présence.
+     */
+    private List<FicheAppel> lireFichesAvecLignes(Connection conn, PreparedStatement ps) throws SQLException {
+        List<FicheAppel> fiches = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                FicheAppel fiche = mapFicheRow(rs);
+                fiche.setLignes(findLignesByFicheId(conn, fiche.getId()));
+                fiches.add(fiche);
             }
-        } catch (SQLException e) {
-            throw DaoUtils.translateSqlException(e, "Erreur lors de la récupération des fiches d'appel");
         }
+        return fiches;
     }
 
     private List<LignePresence> findLignesByFicheId(Connection conn, long ficheId) throws SQLException {
@@ -297,10 +356,5 @@ public class FicheAppelDAO {
                 StatutPresence.valueOf(rs.getString("statut")),
                 rs.getString("commentaire")
         );
-    }
-
-    @FunctionalInterface
-    private interface StatementBinder {
-        void bind(PreparedStatement ps) throws SQLException;
     }
 }

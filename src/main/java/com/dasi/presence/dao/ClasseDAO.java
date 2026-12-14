@@ -23,32 +23,47 @@ public class ClasseDAO {
         this.databaseManager = databaseManager;
     }
 
+    /**
+     * Recherche une classe par son identifiant.
+     */
     public Optional<Classe> findById(long id) {
         String sql = "SELECT id, nom, niveau, annee_scolaire FROM classes WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la lecture de la classe " + id);
         }
     }
 
+    /**
+     * Recherche une classe par son nom (sans tenir compte de la casse).
+     */
     public Optional<Classe> findByNom(String nom) {
         String sql = "SELECT id, nom, niveau, annee_scolaire FROM classes WHERE LOWER(nom) = LOWER(?)";
         try (Connection conn = databaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, nom);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la recherche de la classe par nom");
         }
     }
 
+    /**
+     * Retourne toutes les classes triées par nom.
+     */
     public List<Classe> findAll() {
         String sql = "SELECT id, nom, niveau, annee_scolaire FROM classes ORDER BY nom";
         try (Connection conn = databaseManager.getConnection();
@@ -64,6 +79,9 @@ public class ClasseDAO {
         }
     }
 
+    /**
+     * Enregistre une nouvelle classe et renseigne son identifiant généré.
+     */
     public Classe insert(Classe classe) {
         String sql = "INSERT INTO classes (nom, niveau, annee_scolaire) VALUES (?, ?, ?)";
         try (Connection conn = databaseManager.getConnection();
@@ -81,6 +99,9 @@ public class ClasseDAO {
         }
     }
 
+    /**
+     * Met à jour les informations d'une classe existante.
+     */
     public boolean update(Classe classe) {
         String sql = "UPDATE classes SET nom = ?, niveau = ?, annee_scolaire = ? WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();
@@ -95,6 +116,9 @@ public class ClasseDAO {
         }
     }
 
+    /**
+     * Supprime une classe par son identifiant.
+     */
     public boolean deleteById(long id) {
         String sql = "DELETE FROM classes WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();

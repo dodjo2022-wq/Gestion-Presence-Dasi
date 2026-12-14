@@ -23,32 +23,47 @@ public class MatiereDAO {
         this.databaseManager = databaseManager;
     }
 
+    /**
+     * Recherche une matière par son identifiant.
+     */
     public Optional<Matiere> findById(long id) {
         String sql = "SELECT id, code, nom FROM matieres WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la lecture de la matière " + id);
         }
     }
 
+    /**
+     * Recherche une matière par son code unique (sans tenir compte de la casse).
+     */
     public Optional<Matiere> findByCode(String code) {
         String sql = "SELECT id, code, nom FROM matieres WHERE LOWER(code) = LOWER(?)";
         try (Connection conn = databaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, code);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la recherche de la matière par code");
         }
     }
 
+    /**
+     * Retourne toutes les matières triées par code.
+     */
     public List<Matiere> findAll() {
         String sql = "SELECT id, code, nom FROM matieres ORDER BY code";
         try (Connection conn = databaseManager.getConnection();
@@ -64,6 +79,9 @@ public class MatiereDAO {
         }
     }
 
+    /**
+     * Enregistre une nouvelle matière et renseigne son identifiant généré.
+     */
     public Matiere insert(Matiere matiere) {
         String sql = "INSERT INTO matieres (code, nom) VALUES (?, ?)";
         try (Connection conn = databaseManager.getConnection();

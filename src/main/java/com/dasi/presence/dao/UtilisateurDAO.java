@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * DAO d'accès à la table {@code utilisateurs}.
+ * DAO d'accès à la table {@code utilisateurs} (administrateurs et enseignants).
  */
 public class UtilisateurDAO {
 
@@ -25,6 +25,9 @@ public class UtilisateurDAO {
         this.databaseManager = databaseManager;
     }
 
+    /**
+     * Recherche un utilisateur par son identifiant.
+     */
     public Optional<Utilisateur> findById(long id) {
         String sql = "SELECT id, nom, prenom, email, mot_de_passe_hash, role, actif, created_at "
                 + "FROM utilisateurs WHERE id = ?";
@@ -32,13 +35,19 @@ public class UtilisateurDAO {
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la lecture de l'utilisateur " + id);
         }
     }
 
+    /**
+     * Recherche un utilisateur par son email (sans tenir compte des majuscules/minuscules).
+     */
     public Optional<Utilisateur> findByEmail(String email) {
         String sql = "SELECT id, nom, prenom, email, mot_de_passe_hash, role, actif, created_at "
                 + "FROM utilisateurs WHERE LOWER(email) = LOWER(?)";
@@ -46,13 +55,19 @@ public class UtilisateurDAO {
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, email);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
             }
         } catch (SQLException e) {
             throw DaoUtils.translateSqlException(e, "Erreur lors de la recherche de l'utilisateur par email");
         }
     }
 
+    /**
+     * Retourne tous les utilisateurs triés par nom et prénom.
+     */
     public List<Utilisateur> findAll() {
         String sql = "SELECT id, nom, prenom, email, mot_de_passe_hash, role, actif, created_at "
                 + "FROM utilisateurs ORDER BY nom, prenom";
@@ -69,6 +84,9 @@ public class UtilisateurDAO {
         }
     }
 
+    /**
+     * Retourne les utilisateurs ayant un rôle précis ({@code ADMIN} ou {@code ENSEIGNANT}).
+     */
     public List<Utilisateur> findByRole(Role role) {
         String sql = "SELECT id, nom, prenom, email, mot_de_passe_hash, role, actif, created_at "
                 + "FROM utilisateurs WHERE role = ? ORDER BY nom, prenom";
@@ -87,6 +105,9 @@ public class UtilisateurDAO {
         }
     }
 
+    /**
+     * Insère un nouvel utilisateur en base et retourne l'objet complet avec son identifiant.
+     */
     public Utilisateur insert(Utilisateur utilisateur) {
         String sql = "INSERT INTO utilisateurs (nom, prenom, email, mot_de_passe_hash, role, actif) "
                 + "VALUES (?, ?, ?, ?, ?, ?)";
@@ -107,6 +128,9 @@ public class UtilisateurDAO {
         }
     }
 
+    /**
+     * Active ou désactive un compte utilisateur.
+     */
     public boolean updateActif(long id, boolean actif) {
         String sql = "UPDATE utilisateurs SET actif = ? WHERE id = ?";
         try (Connection conn = databaseManager.getConnection();
